@@ -1,0 +1,33 @@
+{
+  "skill": "il2cppdumper",
+  "test_cases": [
+    {
+      "input": "Dump this libil2cpp.so and matching global-metadata.dat",
+      "should_trigger": true
+    },
+    {
+      "input": "用这两个 IL2CPP 文件生成 dump.cs 和 il2cpp.h",
+      "should_trigger": true
+    },
+    {
+      "input": "Generate dump.cs from libil2cpp.so",
+      "should_trigger": true
+    },
+    {
+      "input": "Analyze the architecture of this Unity project",
+      "should_trigger": false
+    },
+    {
+      "input": "审查这个 il2cppdumper 技能包里有哪些问题",
+      "should_trigger": false
+    },
+    {
+      "input": "Explain the differences between Mono and IL2CPP",
+      "should_trigger": false
+    },
+    {
+      "input": "How does the weather look tomorrow?",
+      "should_trigger": false
+    }
+  ]
+}

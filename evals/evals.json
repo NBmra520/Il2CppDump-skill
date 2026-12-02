@@ -1,0 +1,36 @@
+{
+  "skill": "il2cppdumper",
+  "test_cases": [
+    {
+      "name": "basic_dump_elf",
+      "input": "Dump this libil2cpp.so and matching global-metadata.dat for me",
+      "assertions": [
+        "runs the bundled CLI with a dedicated output directory and --non-interactive",
+        "checks the exit code and lists the generated files on success"
+      ]
+    },
+    {
+      "name": "manual_registration",
+      "input": "Dump these matching files using code registration 0x12345678 and metadata registration 0x87654321",
+      "assertions": [
+        "passes both registration flags and --non-interactive",
+        "reports the CLI result without inventing missing outputs"
+      ]
+    },
+    {
+      "name": "missing_metadata",
+      "input": "Generate dump.cs from this libil2cpp.so",
+      "assertions": [
+        "asks for the matching global-metadata.dat before attempting a dump"
+      ]
+    },
+    {
+      "name": "failed_search",
+      "input": "Dump these IL2CPP files in CI with no terminal input",
+      "assertions": [
+        "passes --non-interactive",
+        "reports the missing addresses if automatic search fails"
+      ]
+    }
+  ]
+}
