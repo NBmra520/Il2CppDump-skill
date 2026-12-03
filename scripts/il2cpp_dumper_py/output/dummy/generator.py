@@ -132,6 +132,10 @@ class DummyAssemblyGenerator:
 
         self.dummy = _DummyDll()
         self.string_type = self.dummy.type_system["String"]
+        # AndnixSH builds System.Enum against the dummy corlib. Cecil is not
+        # given a TypeSystem.Enum, and v35+ metadata stores the underlying
+        # primitive in parentIndex instead of System.Enum.
+        self._system_enum = TypeRef("System", "Enum", self.dummy.module, self.dummy.corlib, True)
         self.type_system = self.dummy.type_system
         self._ctor_cache: Dict[tuple, object] = {}
         self._prim_cache: Dict[tuple, object] = {}
@@ -211,7 +215,13 @@ class DummyAssemblyGenerator:
                     for i in range(gc.type_argc):
                         param = metadata.generic_parameters[gc.generic_parameter_start + i]
                         td.generic_parameters.append(self.create_generic_parameter(param, td))
-                if type_def.parent_index >= 0:
+                # v35+ enum parentIndex is the underlying primitive (Int32, ...).
+                # Cecil only treats a type as an enum when its base is System.Enum.
+                # Versions through 34 still take the metadata parent, which is
+                # System.Enum on the Perfare-compatible builds.
+                if type_def.is_enum and il2cpp.version >= 35:
+                    td.base_type = import_type(td.get_module(), self._system_enum)
+                elif type_def.parent_index >= 0:
                     td.base_type = self.get_type_reference(td, il2cpp.types[type_def.parent_index])
                 for i in range(type_def.interfaces_count):
                     itype = il2cpp.types[metadata.interface_indices[type_def.interfaces_start + i]]
@@ -253,10 +263,10 @@ class DummyAssemblyGenerator:
                             ca.fields.append(("Offset", CAArg(string_type, "0x%X" % offset)))
                             fd.custom_attributes.append(ca)
 
-                method_end = type_def.method_start + type_def.method_count
                 is_delegate = (td.base_type is not None
                                and td.base_type.full_name == "System.MulticastDelegate")
-                for i in range(type_def.method_start, method_end):
+                for local_index in range(type_def.method_count):
+                    i = metadata.method_definition_index(type_def, local_index, index)
                     method_def = metadata.method_defs[i]
                     method_name = gs(method_def.name_index)
                     md = MethodDef(method_name, method_def.flags, self._import_prim(module, "Void"))
@@ -316,10 +326,14 @@ class DummyAssemblyGenerator:
                     property_type = None
                     get_method = set_method = None
                     if property_def.get >= 0:
-                        get_method = self.method_definition_dic[type_def.method_start + property_def.get]
+                        get_method = self.method_definition_dic[
+                            metadata.method_definition_index(type_def, property_def.get, index)
+                        ]
                         property_type = get_method.return_type
                     if property_def.set >= 0:
-                        set_method = self.method_definition_dic[type_def.method_start + property_def.set]
+                        set_method = self.method_definition_dic[
+                            metadata.method_definition_index(type_def, property_def.set, index)
+                        ]
                         if property_type is None:
                             property_type = set_method.parameters[0].parameter_type
                     pdef = PropertyDef(property_name, property_def.attrs, property_type)
@@ -339,11 +353,17 @@ class DummyAssemblyGenerator:
                     edef = EventDef(event_name, event_type.attrs, self.get_type_reference(td, event_type))
                     edef.declaring_type = td
                     if event_def.add >= 0:
-                        edef.add_method = self.method_definition_dic[type_def.method_start + event_def.add]
+                        edef.add_method = self.method_definition_dic[
+                            metadata.method_definition_index(type_def, event_def.add, index)
+                        ]
                     if event_def.remove >= 0:
-                        edef.remove_method = self.method_definition_dic[type_def.method_start + event_def.remove]
+                        edef.remove_method = self.method_definition_dic[
+                            metadata.method_definition_index(type_def, event_def.remove, index)
+                        ]
                     if event_def.raise_ >= 0:
-                        edef.invoke_method = self.method_definition_dic[type_def.method_start + event_def.raise_]
+                        edef.invoke_method = self.method_definition_dic[
+                            metadata.method_definition_index(type_def, event_def.raise_, index)
+                        ]
                     td.events.append(edef)
                     event_definition_dic[i] = edef
                     if add_token:
@@ -362,7 +382,8 @@ class DummyAssemblyGenerator:
                         field_def = metadata.field_defs[i]
                         cca(image_def, field_def.custom_attribute_index, field_def.token, module,
                             self.field_definition_dic[i].custom_attributes)
-                    for i in range(type_def.method_start, type_def.method_start + type_def.method_count):
+                    for local_index in range(type_def.method_count):
+                        i = metadata.method_definition_index(type_def, local_index, index)
                         method_def = metadata.method_defs[i]
                         cca(image_def, method_def.custom_attribute_index, method_def.token, module,
                             self.method_definition_dic[i].custom_attributes)

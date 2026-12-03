@@ -192,6 +192,10 @@ def init(
     metadata_bytes = Path(metadata_path).read_bytes()
     metadata = Metadata(metadata_bytes)
     print(f"Metadata Version: {metadata.version}")
+    from .il2cpp.unity_version import unity_version_range
+    print(f"Detected Unity Version: {unity_version_range(metadata.version)}")
+    if metadata.version >= 38:
+        print("Unity 6 metadata detected - using variable-width index mode")
 
     print("Initializing il2cpp file...")
     il2cpp_bytes = Path(il2cpp_path).read_bytes()
@@ -199,7 +203,7 @@ def init(
 
     # Set version
     version = config.force_version if config.force_il2cpp_version else metadata.version
-    il2cpp.set_properties(version, metadata.metadata_usages_count)
+    il2cpp.set_properties(version, metadata.metadata_usages_count, metadata)
     print(f"Il2Cpp Version: {il2cpp.version}")
 
     # Check for memory dump

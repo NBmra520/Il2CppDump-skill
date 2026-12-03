@@ -36,7 +36,7 @@ See the [CLI guide](scripts/README.md) for the Python API and regression tests.
 
 ## Compatibility
 
-The CLI includes parsers for ELF, PE, Mach-O, Fat Mach-O with a 32-bit architecture table, NSO, and WebAssembly. The metadata reader accepts versions 16–31. Build-specific compatibility and output limits are described in the [implementation notes](references/implementation.md).
+The CLI includes parsers for ELF, PE, Mach-O, Fat Mach-O with a 32-bit architecture table, NSO, and WebAssembly. The metadata reader accepts versions 16–39 and 104–111. Versions 16–31 stay on the Perfare v6.7.46 layouts. Versions 32–39 and 104–111 follow AndnixSH/Il2CppDumper, including the Unity 6 sectioned metadata header from version 38. The v38+ assembly record is the 68-byte layout from a Unity 6000.3 sample (`moduleToken` before the referenced-assembly fields); AndnixSH's struct puts `moduleToken` last. Build-specific compatibility and output limits are described in the [implementation notes](references/implementation.md).
 
 ## License
 

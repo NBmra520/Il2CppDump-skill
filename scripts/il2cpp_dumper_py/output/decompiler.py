@@ -183,11 +183,11 @@ class Il2CppDecompiler:
 
         # Dump properties
         if config.dump_property and type_def.property_count > 0:
-            self._dump_properties(writer, type_def, image_def, config)
+            self._dump_properties(writer, type_def, type_def_index, image_def, config)
 
         # Dump methods
         if config.dump_method and type_def.method_count > 0:
-            self._dump_methods(writer, type_def, image_def, image_name, config)
+            self._dump_methods(writer, type_def, type_def_index, image_def, image_name, config)
 
         writer.write("}\n")
 
@@ -267,6 +267,7 @@ class Il2CppDecompiler:
         self,
         writer: TextIO,
         type_def: Il2CppTypeDefinition,
+        type_def_index: int,
         image_def: Il2CppImageDefinition,
         config: 'Config'
     ) -> None:
@@ -288,12 +289,18 @@ class Il2CppDecompiler:
 
             # Get property type from getter or setter
             if property_def.get >= 0:
-                method_def = self.metadata.method_defs[type_def.method_start + property_def.get]
+                method_index = self.metadata.method_definition_index(
+                    type_def, property_def.get, type_def_index
+                )
+                method_def = self.metadata.method_defs[method_index]
                 writer.write(self._get_modifiers(method_def))
                 property_type = self.il2cpp.types[method_def.return_type]
                 property_type_name = self.executor.get_type_name(property_type, False, False)
             elif property_def.set >= 0:
-                method_def = self.metadata.method_defs[type_def.method_start + property_def.set]
+                method_index = self.metadata.method_definition_index(
+                    type_def, property_def.set, type_def_index
+                )
+                method_def = self.metadata.method_defs[method_index]
                 writer.write(self._get_modifiers(method_def))
                 param_def = self.metadata.parameter_defs[method_def.parameter_start]
                 property_type = self.il2cpp.types[param_def.type_index]
@@ -315,15 +322,16 @@ class Il2CppDecompiler:
         self,
         writer: TextIO,
         type_def: Il2CppTypeDefinition,
+        type_def_index: int,
         image_def: Il2CppImageDefinition,
         image_name: str,
         config: 'Config'
     ) -> None:
         """Dump type methods."""
         writer.write("\n\t// Methods\n")
-        method_end = type_def.method_start + type_def.method_count
 
-        for i in range(type_def.method_start, method_end):
+        for local_index in range(type_def.method_count):
+            i = self.metadata.method_definition_index(type_def, local_index, type_def_index)
             writer.write("\n")
             method_def = self.metadata.method_defs[i]
             is_abstract = (method_def.flags & MethodAttributes.METHOD_ATTRIBUTE_ABSTRACT) != 0

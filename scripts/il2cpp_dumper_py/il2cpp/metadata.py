@@ -30,8 +30,19 @@ from .structures import (
     Il2CppStringLiteral,
     Il2CppFieldRef,
     Il2CppRGCTXDefinition,
+    Il2CppMethodSpec,
 )
 from .enums import Il2CppMetadataUsage
+
+
+def is_supported_metadata_version(version: int) -> bool:
+    """Metadata versions AndnixSH/Il2CppDumper documents and lays out.
+
+    The C# reader rejects versions below 16 and above 200. Its README and
+    UnityVersionMap only define 16-39 and 104-111; versions in the gap and
+    above 111 have no layout in that source.
+    """
+    return (16 <= version <= 39) or (104 <= version <= 111)
 
 
 class Metadata(BinaryStream):
@@ -80,23 +91,34 @@ class Metadata(BinaryStream):
         version = self.read_int32()
         if version < 0 or version > 1000:
             raise ValueError("Invalid metadata file: invalid version")
-        if version < 16 or version > 31:
-            raise NotSupportedError(f"Metadata version {version} is not supported")
+        if not is_supported_metadata_version(version):
+            raise NotSupportedError(
+                f"Metadata version {version} is not supported "
+                "(supported: 16-39 and 104-111)"
+            )
 
         self.version = float(version)
+        self._reset_index_sizes()
 
-        # Read header
-        self.position = 0
-        self.header = self._read_header()
+        if self.version >= 38:
+            from .metadata_v38 import load_metadata_v38
+            load_metadata_v38(self)
+        else:
+            # Read header
+            self.position = 0
+            self.header = self._read_header()
 
-        # Detect sub-versions
-        self._detect_subversion()
+            # Detect sub-versions
+            self._detect_subversion()
 
-        # Load all metadata arrays
-        self._load_metadata()
+            # Load all metadata arrays
+            self._load_metadata()
 
-        # Build lookup dictionaries
-        self._build_lookups()
+            # Build lookup dictionaries
+            self._build_lookups()
+            if self.version >= 35:
+                from .metadata_v38 import restore_enum_element_types
+                restore_enum_element_types(self)
 
     def _read_header(self) -> Il2CppGlobalMetadataHeader:
         """Read the metadata header with version-aware parsing."""
@@ -167,12 +189,16 @@ class Metadata(BinaryStream):
         field_default_values = self._read_metadata_array(
             Il2CppFieldDefaultValue, h.field_default_values_offset, h.field_default_values_size
         )
-        self._field_default_values_dic = {v.field_index: v for v in field_default_values}
+        self._field_default_values_dic = self._index_dict(
+            field_default_values, lambda item: item.field_index
+        )
 
         param_default_values = self._read_metadata_array(
             Il2CppParameterDefaultValue, h.parameter_default_values_offset, h.parameter_default_values_size
         )
-        self._param_default_values_dic = {v.parameter_index: v for v in param_default_values}
+        self._param_default_values_dic = self._index_dict(
+            param_default_values, lambda item: item.parameter_index
+        )
 
         # Property definitions
         self.property_defs = self._read_metadata_array(
@@ -302,9 +328,13 @@ class Metadata(BinaryStream):
             end = image_def.custom_attribute_start + image_def.custom_attribute_count
             for i in range(image_def.custom_attribute_start, end):
                 if self.version >= 29:
-                    dic[self.attribute_data_ranges[i].token] = i
+                    token = self.attribute_data_ranges[i].token
                 else:
-                    dic[self.attribute_type_ranges[i].token] = i
+                    token = self.attribute_type_ranges[i].token
+                # v31 and earlier keep the previous last-wins behavior.
+                if self.version > 31 and token in dic:
+                    continue
+                dic[token] = i
 
     def _process_metadata_usage(self) -> None:
         """Process metadata usage lists and pairs."""
@@ -356,6 +386,110 @@ class Metadata(BinaryStream):
 
     # ========== Public API ==========
 
+    def _reset_index_sizes(self) -> None:
+        """Fixed 4-byte indexes. v38+ replaces these from the section counts."""
+        self.type_index_size = 4
+        self.type_definition_index_size = 4
+        self.generic_container_index_size = 4
+        self.parameter_index_size = 4
+        self.event_index_size = 4
+        self.interfaces_index_size = 4
+        self.nested_type_index_size = 4
+        self.property_index_size = 4
+        self.method_index_size = 4
+        self.generic_parameter_index_size = 4
+        self.field_index_size = 4
+        self.default_value_data_index_size = 4
+        self.generic_inst_index_size = 4
+        self.generic_method_index_size = 4
+        self.method_pointer_table_index_size = 4
+        self.invoker_table_index_size = 4
+        self.adjustor_thunk_index_size = 4
+        self.generic_container_size_v106 = 0
+        self._generated_method_type_info = {}
+        self.generated_methods_start = 0
+
+    def _index_dict(self, items, key_fn):
+        """Map records by key. Versions after 31 keep the first duplicate."""
+        if self.version <= 31:
+            return {key_fn(item): item for item in items}
+        result = {}
+        for item in items:
+            key = key_fn(item)
+            if key not in result:
+                result[key] = item
+        return result
+
+    def size_of(self, cls) -> int:
+        """Struct size. v38+ records use the variable index widths."""
+        if self.version >= 38:
+            from .metadata_v38 import variable_struct_size
+            sized = variable_struct_size(self, cls)
+            if sized is not None:
+                return sized
+        return super().size_of(cls)
+
+    def method_definition_index(self, type_def, method_index_in_type: int, type_definition_index=None) -> int:
+        """Global method index for the Nth method on a type.
+
+        Below v110 this is ``method_start + method_index_in_type``.
+        """
+        if (
+            self.version >= 110
+            and type_definition_index is not None
+            and type_def.has_generated_methods
+        ):
+            info = self._generated_method_type_info.get(type_definition_index)
+            if info is not None:
+                non_generated = type_def.method_count - info.generated_method_count
+                if method_index_in_type >= non_generated:
+                    return info.generated_method_start + method_index_in_type - non_generated
+        return type_def.method_start + method_index_in_type
+
+    def get_method_spec(self, index: int) -> Il2CppMethodSpec:
+        """Resolve a v108+ method spec from the three metadata tables."""
+        if self.version < 108:
+            return self.method_specs[index]
+        if index < len(self.method_specs_on_generic_type):
+            entry = self.method_specs_on_generic_type[index]
+            spec = Il2CppMethodSpec()
+            spec.method_definition_index = entry.method_definition_index
+            spec.class_index_index = entry.class_index_index
+            spec.method_index_index = -1
+            return spec
+        index -= len(self.method_specs_on_generic_type)
+        if index < len(self.generic_method_specs_on_type):
+            entry = self.generic_method_specs_on_type[index]
+            spec = Il2CppMethodSpec()
+            spec.method_definition_index = entry.method_definition_index
+            spec.class_index_index = -1
+            spec.method_index_index = entry.method_index_index
+            return spec
+        index -= len(self.generic_method_specs_on_type)
+        return self.method_specs[index]
+
+    def get_entity_token(self, stored_token: int, index: int, token_offset: int, token_type: int) -> int:
+        """Stored token below v110; otherwise ``token_type | (index - offset + 1)``."""
+        if self.version < 110:
+            return stored_token
+        return token_type | ((index - token_offset + 1) & 0xFFFFFFFF)
+
+    def get_method_token(self, image_def, type_def, type_definition_index: int, method_index: int) -> int:
+        """Method token, including v110 generated-method tokens."""
+        if self.version < 110:
+            return self.method_defs[method_index].token
+        if type_def.has_generated_methods:
+            info = self._generated_method_type_info.get(type_definition_index)
+            if (
+                info is not None
+                and info.generated_method_start <= method_index < info.generated_method_start + info.generated_method_count
+            ):
+                generated_token_index = method_index - self.generated_methods_start
+                tokens = getattr(self, "generated_method_tokens", [])
+                if 0 <= generated_token_index < len(tokens):
+                    return tokens[generated_token_index].token
+        return self.get_entity_token(0, method_index, image_def.method_start, 0x06000000)
+
     def get_string_from_index(self, index: int) -> str:
         """
         Get a string from the string table by index.
@@ -368,6 +502,18 @@ class Metadata(BinaryStream):
         """
         if index in self._string_cache:
             return self._string_cache[index]
+
+        if self.version >= 38:
+            string_size = self.header.string_size
+            string_offset = self.header.string_offset
+            if string_size <= 0 or index >= string_size or string_offset + index >= self.length:
+                return ""
+            try:
+                result = self.read_string_to_null(string_offset + index)
+            except Exception:
+                return ""
+            self._string_cache[index] = result
+            return result
 
         result = self.read_string_to_null(self.header.string_offset + index)
         self._string_cache[index] = result
@@ -383,9 +529,24 @@ class Metadata(BinaryStream):
         Returns:
             The decoded string literal
         """
+        if self.version <= 31:
+            string_literal = self.string_literals[index]
+            self.position = self.header.string_literal_data_offset + string_literal.data_index
+            return self.read_bytes(string_literal.length).decode('utf-8', errors='replace')
+
+        if self.version >= 35 and index + 1 >= len(self.string_literals):
+            return ""
         string_literal = self.string_literals[index]
         self.position = self.header.string_literal_data_offset + string_literal.data_index
-        return self.read_bytes(string_literal.length).decode('utf-8', errors='replace')
+        if self.version >= 35:
+            length = self.string_literals[index + 1].data_index - string_literal.data_index
+        else:
+            current = self.position
+            length = 0
+            while self.read_byte() != 0:
+                length += 1
+            self.position = current
+        return self.read_bytes(length).decode('utf-8', errors='replace')
 
     def get_field_default_value_from_index(self, index: int) -> Optional[Il2CppFieldDefaultValue]:
         """Get field default value by field index."""
