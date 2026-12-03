@@ -253,10 +253,10 @@ class DummyAssemblyGenerator:
                             ca.fields.append(("Offset", CAArg(string_type, "0x%X" % offset)))
                             fd.custom_attributes.append(ca)
 
-                method_end = type_def.method_start + type_def.method_count
                 is_delegate = (td.base_type is not None
                                and td.base_type.full_name == "System.MulticastDelegate")
-                for i in range(type_def.method_start, method_end):
+                for local_index in range(type_def.method_count):
+                    i = metadata.method_definition_index(type_def, local_index, index)
                     method_def = metadata.method_defs[i]
                     method_name = gs(method_def.name_index)
                     md = MethodDef(method_name, method_def.flags, self._import_prim(module, "Void"))
@@ -316,10 +316,14 @@ class DummyAssemblyGenerator:
                     property_type = None
                     get_method = set_method = None
                     if property_def.get >= 0:
-                        get_method = self.method_definition_dic[type_def.method_start + property_def.get]
+                        get_method = self.method_definition_dic[
+                            metadata.method_definition_index(type_def, property_def.get, index)
+                        ]
                         property_type = get_method.return_type
                     if property_def.set >= 0:
-                        set_method = self.method_definition_dic[type_def.method_start + property_def.set]
+                        set_method = self.method_definition_dic[
+                            metadata.method_definition_index(type_def, property_def.set, index)
+                        ]
                         if property_type is None:
                             property_type = set_method.parameters[0].parameter_type
                     pdef = PropertyDef(property_name, property_def.attrs, property_type)
@@ -339,11 +343,17 @@ class DummyAssemblyGenerator:
                     edef = EventDef(event_name, event_type.attrs, self.get_type_reference(td, event_type))
                     edef.declaring_type = td
                     if event_def.add >= 0:
-                        edef.add_method = self.method_definition_dic[type_def.method_start + event_def.add]
+                        edef.add_method = self.method_definition_dic[
+                            metadata.method_definition_index(type_def, event_def.add, index)
+                        ]
                     if event_def.remove >= 0:
-                        edef.remove_method = self.method_definition_dic[type_def.method_start + event_def.remove]
+                        edef.remove_method = self.method_definition_dic[
+                            metadata.method_definition_index(type_def, event_def.remove, index)
+                        ]
                     if event_def.raise_ >= 0:
-                        edef.invoke_method = self.method_definition_dic[type_def.method_start + event_def.raise_]
+                        edef.invoke_method = self.method_definition_dic[
+                            metadata.method_definition_index(type_def, event_def.raise_, index)
+                        ]
                     td.events.append(edef)
                     event_definition_dic[i] = edef
                     if add_token:
@@ -362,7 +372,8 @@ class DummyAssemblyGenerator:
                         field_def = metadata.field_defs[i]
                         cca(image_def, field_def.custom_attribute_index, field_def.token, module,
                             self.field_definition_dic[i].custom_attributes)
-                    for i in range(type_def.method_start, type_def.method_start + type_def.method_count):
+                    for local_index in range(type_def.method_count):
+                        i = metadata.method_definition_index(type_def, local_index, index)
                         method_def = metadata.method_defs[i]
                         cca(image_def, method_def.custom_attribute_index, method_def.token, module,
                             self.method_definition_dic[i].custom_attributes)

@@ -27,7 +27,7 @@ class VersionRange:
 
 def version_field(
     min_ver: float = 0,
-    max_ver: float = 99,
+    max_ver: float = 999,
     default: Any = None,
     default_factory: Any = None,
     binary_size: int = None,

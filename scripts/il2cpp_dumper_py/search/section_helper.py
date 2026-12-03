@@ -23,6 +23,36 @@ class SearchSection:
     address_end: int = 0
 
 
+def code_registration_modules_backtrack(version: float) -> int:
+    """Pointer slots from codeGenModules back to Il2CppCodeRegistration.
+
+    Versions through 31 keep the offsets this port already matched to Perfare
+    v6.7.46 (16 slots from 29.1, 14 at 29, 13 before that). v35+ is 16 slots
+    again because unresolvedIndirectCallCount replaces the v31 count field.
+    v32-34 drop that count and keep the 29.1 pointer pair, so the slot count
+    is 15. AndnixSH SectionHelper.cs uses 14 for every version from 29 up to
+    35; that does not match its own Il2CppCodeRegistration for 29.1-34.
+    """
+    if version <= 31:
+        if version >= 29.1:
+            return 16
+        if version >= 29:
+            return 14
+        return 13
+    if version >= 35:
+        return 16
+    return 15
+
+
+def metadata_registration_field_offsets_backtrack(version: float) -> int:
+    """Pointer slots from fieldOffsetsCount back to Il2CppMetadataRegistration.
+
+    v108 removes genericMethodTable and methodSpecs, so the field moves from
+    slot 10 to slot 6 (AndnixSH SectionHelper.FindMetadataRegistrationV21).
+    """
+    return 6 if version >= 108 else 10
+
+
 class SectionHelper:
     """
     Helper class for finding IL2CPP registration structures.
@@ -266,12 +296,14 @@ class SectionHelper:
                                             break
 
                                     if valid:
-                                        # Calculate MetadataRegistration address
-                                        # idx points to fieldOffsetsCount (field 10)
-                                        # MetadataRegistration is at field 0
-                                        # Offset from field 10 to field 0 = -10 * ptr_size
+                                        # idx points at fieldOffsetsCount. v108 drops four
+                                        # pointer slots ahead of it (generic method table
+                                        # and method specs), so the walk back is 6.
                                         addr = section.offset + idx
-                                        result = addr - ptr_size * 10 - section.offset + section.address
+                                        back = metadata_registration_field_offsets_backtrack(
+                                            self._il2cpp.version
+                                        )
+                                        result = addr - ptr_size * back - section.offset + section.address
                                         return result
                             except Exception:
                                 pass
@@ -387,12 +419,10 @@ class SectionHelper:
                                             if 0 <= i < self._image_count and ptr_val == ref_va2 - i * ptr_size:
                                                 ref_va3 = offset_to_va(next_offset)
                                                 if ref_va3 is not None:
-                                                    # v29.1+ has 2 extra fields (unresolvedInstanceCallPointers, unresolvedStaticCallPointers)
-                                                    if self._il2cpp.version >= 29.1:
-                                                        return ref_va3 - ptr_size * 16
-                                                    elif self._il2cpp.version >= 29:
-                                                        return ref_va3 - ptr_size * 14
-                                                    return ref_va3 - ptr_size * 13
+                                                    back = code_registration_modules_backtrack(
+                                                        self._il2cpp.version
+                                                    )
+                                                    return ref_va3 - ptr_size * back
 
                                 start_search = idx + 1
                         else:

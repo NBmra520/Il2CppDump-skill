@@ -1,6 +1,6 @@
 # IL2CPP Dumper for Python
 
-Requires Python 3.10 or newer. Run these commands from this directory.
+Requires Python 3.10 or newer. Run these commands from this directory. Metadata versions 16–39 and 104–111 are accepted; 16–31 stay on the Perfare v6.7.46 layouts.
 
 ## Run from source
 

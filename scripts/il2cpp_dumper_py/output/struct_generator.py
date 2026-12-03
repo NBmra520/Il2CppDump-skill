@@ -36,7 +36,31 @@ from .header_constants import (
     HeaderV242,
     HeaderV27,
     HeaderV29,
+    HeaderV35Plus,
 )
+def version_header_for(version: float):
+    """Il2CppClass / MethodInfo prelude for one metadata version.
+
+    v35 and newer use AndnixSH HeaderV35Plus. v33 keeps HeaderV29, matching
+    AndnixSH StructGenerator. Versions 32 and 34 have no template there.
+    """
+    if version >= 35:
+        return HeaderV35Plus
+    if version == 22:
+        return HeaderV22
+    if version in (23, 24):
+        return HeaderV240
+    if version == 24.1:
+        return HeaderV241
+    if version in (24.2, 24.3, 24.4, 24.5):
+        return HeaderV242
+    if version in (27, 27.1, 27.2):
+        return HeaderV27
+    if version in (29, 29.1, 31, 33):
+        return HeaderV29
+    return None
+
+
 from .script_json import (
     ScriptJson,
     ScriptMetadata,
@@ -172,8 +196,8 @@ class StructGenerator:
                 type_def = metadata.type_defs[type_index]
                 self._add_struct(type_def)
                 type_name = executor.get_type_def_name(type_def, True, True)
-                method_end = type_def.method_start + type_def.method_count
-                for i in range(type_def.method_start, method_end):
+                for local_index in range(type_def.method_count):
+                    i = metadata.method_definition_index(type_def, local_index, type_index)
                     method_def = metadata.method_defs[i]
                     method_name = metadata.get_string_from_index(method_def.name_index)
                     method_pointer = il2cpp.get_method_pointer(image_name, method_def)
@@ -342,19 +366,8 @@ class StructGenerator:
             header_struct.append(self._recursion_struct_info(info))
 
         version = il2cpp.version
-        if version == 22:
-            version_header = HeaderV22
-        elif version in (23, 24):
-            version_header = HeaderV240
-        elif version == 24.1:
-            version_header = HeaderV241
-        elif version in (24.2, 24.3, 24.4, 24.5):
-            version_header = HeaderV242
-        elif version in (27, 27.1, 27.2):
-            version_header = HeaderV27
-        elif version in (29, 29.1, 31):
-            version_header = HeaderV29
-        else:
+        version_header = version_header_for(version)
+        if version_header is None:
             print(f"WARNING: This il2cpp version [{version}] does not support generating .h files")
             return
 

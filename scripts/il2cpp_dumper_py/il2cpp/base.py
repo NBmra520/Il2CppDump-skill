@@ -90,6 +90,7 @@ class Il2Cpp(BinaryStream, ABC):
         # State flags
         self.is_dumped: bool = False
         self._metadata_usages_count: int = 0
+        self.metadata = None
 
     # ========== Abstract Methods ==========
 
@@ -184,16 +185,18 @@ class Il2Cpp(BinaryStream, ABC):
 
     # ========== Initialization ==========
 
-    def set_properties(self, version: float, metadata_usages_count: int) -> None:
+    def set_properties(self, version: float, metadata_usages_count: int, metadata=None) -> None:
         """
         Set version and metadata usage count.
 
         Args:
             version: IL2CPP version
             metadata_usages_count: Number of metadata usages
+            metadata: Parsed metadata, required for v108+ registrations stored in the file
         """
         self.version = version
         self._metadata_usages_count = metadata_usages_count
+        self.metadata = metadata
 
     def init(self, code_registration: int, metadata_registration: int) -> None:
         """
@@ -210,6 +213,7 @@ class Il2Cpp(BinaryStream, ABC):
         self._detect_version_from_registration(code_registration)
 
         self._metadata_registration = self.map_vatr_class(Il2CppMetadataRegistration, metadata_registration)
+        self._detect_v106_metadata_registration(metadata_registration)
 
         # Read pointer arrays
         self._load_pointers()
@@ -243,6 +247,35 @@ class Il2Cpp(BinaryStream, ABC):
             self.version = 24.3
             print(f"Change il2cpp version to: {self.version}")
             self._code_registration = self.map_vatr_class(Il2CppCodeRegistration, code_registration)
+
+    def _detect_v106_metadata_registration(self, metadata_registration: int) -> None:
+        """Metadata v106 may be il2cpp 106.1, which adds always-init usages."""
+        if self.version != 106:
+            return
+        old_version = self.version
+        try:
+            self.version = 106.1
+            candidate = self.map_vatr_class(Il2CppMetadataRegistration, metadata_registration)
+            count = candidate.always_init_metadata_usages_count
+            if 0 < count < 0x1000 and self._try_map_vatr(candidate.always_init_metadata_usages):
+                self._metadata_registration = candidate
+                if self.metadata is not None:
+                    self.metadata.version = self.version
+                print(f"Change il2cpp version to: {self.version}")
+            else:
+                self.version = old_version
+        except Exception:
+            self.version = old_version
+            self._metadata_registration = self.map_vatr_class(
+                Il2CppMetadataRegistration, metadata_registration
+            )
+
+    def _try_map_vatr(self, addr: int) -> bool:
+        try:
+            self.map_vatr(addr)
+            return True
+        except Exception:
+            return False
 
     def _load_pointers(self) -> None:
         """Load method and invoker pointers."""
@@ -279,11 +312,17 @@ class Il2Cpp(BinaryStream, ABC):
                 cr.reverse_pinvoke_wrappers, cr.reverse_pinvoke_wrapper_count
             )
 
-        # Unresolved virtual calls (v22+)
-        if self.version >= 22 and cr.unresolved_virtual_call_count > 0:
-            self.unresolved_virtual_call_pointers = self.map_vatr_array(
-                cr.unresolved_virtual_call_pointers, cr.unresolved_virtual_call_count
+        # Unresolved virtual calls (v22+). v35 renames the count field.
+        if self.version >= 22:
+            unresolved_count = (
+                cr.unresolved_indirect_call_count
+                if self.version >= 35
+                else cr.unresolved_virtual_call_count
             )
+            if unresolved_count > 0:
+                self.unresolved_virtual_call_pointers = self.map_vatr_array(
+                    cr.unresolved_virtual_call_pointers, unresolved_count
+                )
 
     def _load_types(self) -> None:
         """Load IL2CPP types."""
@@ -350,6 +389,10 @@ class Il2Cpp(BinaryStream, ABC):
             gi.type_argv = type_argv
             self.generic_insts.append(gi)
 
+        if self.version >= 108 and self.metadata is not None:
+            self._load_method_specs_v108()
+            return
+
         # Generic method table - use fast batch reading
         self.position = self.map_vatr(mr.generic_method_table)
         self._generic_method_table = self.read_class_array_fast(
@@ -388,6 +431,36 @@ class Il2Cpp(BinaryStream, ABC):
                 self.method_spec_generic_method_pointers[id(method_spec)] = \
                     self.generic_method_pointers[table.indices.method_index]
 
+    def _load_method_specs_v108(self) -> None:
+        """v108 stores method specs and generic-method pointers in metadata."""
+        metadata = self.metadata
+        count = (
+            len(metadata.method_specs_on_generic_type)
+            + len(metadata.generic_method_specs_on_type)
+            + len(metadata.method_specs)
+        )
+        self.method_specs = [metadata.get_method_spec(i) for i in range(count)]
+        seen = set()
+        for table in metadata.generic_method_functions_definitions:
+            method_index = table.indices.method_index if table.indices else -1
+            self._add_generic_method_spec(table.generic_method_index, method_index, seen)
+        for table in metadata.generic_method_functions_definitions_with_adjustor:
+            self._add_generic_method_spec(table.generic_method_index, table.method_index, seen)
+
+    def _add_generic_method_spec(self, generic_method_index: int, method_pointer_index: int, seen: set) -> None:
+        if generic_method_index < 0 or generic_method_index >= len(self.method_specs):
+            return
+        method_spec = self.method_specs[generic_method_index]
+        if generic_method_index not in seen:
+            seen.add(generic_method_index)
+            method_def_index = method_spec.method_definition_index
+            self.method_definition_method_specs.setdefault(method_def_index, []).append(method_spec)
+        if 0 <= method_pointer_index < len(self.generic_method_pointers):
+            pointer = self.generic_method_pointers[method_pointer_index]
+        else:
+            pointer = 0
+        self.method_spec_generic_method_pointers[id(method_spec)] = pointer
+
     def _load_code_gen_modules(self) -> None:
         """Load code generation modules (v24.2+)."""
         cr = self._code_registration
@@ -412,7 +485,7 @@ class Il2Cpp(BinaryStream, ABC):
             rgctx_def_dic: Dict[int, List[Il2CppRGCTXDefinition]] = {}
             self.rgctxs_dictionary[module_name] = rgctx_def_dic
 
-            if module.rgctxs_count > 0:
+            if self.version < 108 and module.rgctxs_count > 0:
                 self.position = self.map_vatr(module.rgctxs)
                 rgctxs = self.read_class_array_fast(Il2CppRGCTXDefinition, count=module.rgctxs_count)
 
@@ -424,6 +497,33 @@ class Il2Cpp(BinaryStream, ABC):
                         start = rgctx_range.range.start
                         length = rgctx_range.range.length
                         rgctx_def_dic[rgctx_range.token] = rgctxs[start:start + length]
+
+        if self.version >= 108 and self.metadata is not None and self.metadata.rgctx_entries is not None:
+            self._load_metadata_rgctx()
+
+    def _load_metadata_rgctx(self) -> None:
+        """v108+ RGCTX ranges live in global-metadata, keyed by image name."""
+        metadata = self.metadata
+        for image_def in metadata.image_defs:
+            image_name = metadata.get_string_from_index(image_def.name_index)
+            if not image_name or not image_name.strip():
+                continue
+            rgctx_def_dic = self.rgctxs_dictionary.get(image_name)
+            if rgctx_def_dic is None:
+                rgctx_def_dic = {}
+                self.rgctxs_dictionary[image_name] = rgctx_def_dic
+            for i in range(image_def.rgctx_ranges_count):
+                range_index = image_def.rgctx_ranges_start + i
+                if range_index < 0 or range_index >= len(metadata.rgctx_ranges):
+                    continue
+                rgctx_range = metadata.rgctx_ranges[range_index]
+                if rgctx_range.range is None:
+                    continue
+                start = rgctx_range.range.start
+                length = rgctx_range.range.length
+                if start < 0 or length < 0 or start + length > len(metadata.rgctx_entries):
+                    continue
+                rgctx_def_dic[rgctx_range.token] = metadata.rgctx_entries[start:start + length]
 
     # ========== Helper Methods ==========
 

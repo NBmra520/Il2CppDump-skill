@@ -46,9 +46,14 @@ def ptr_field(default: int = 0):
     return field(default=default, metadata={'binary_size': 8, 'unsigned': True})
 
 
-def ptr_version_field(min_ver: float = 0, max_ver: float = 99, default: int = 0):
+def ptr_version_field(min_ver: float = 0, max_ver: float = 999, default: int = 0):
     """Create a pointer field (8 bytes) with version constraints."""
     return version_field(min_ver=min_ver, max_ver=max_ver, default=default, binary_size=8, unsigned=True)
+
+
+def long_version_field(min_ver: float = 0, max_ver: float = 999, default: int = 0):
+    """Create a signed pointer-sized count field with version constraints."""
+    return version_field(min_ver=min_ver, max_ver=max_ver, default=default, binary_size=8, unsigned=False)
 
 
 # ============================================================
@@ -160,6 +165,18 @@ class Il2CppImageDefinition:
     # Version 24.1+
     custom_attribute_start: int = version_field(min_ver=24.1, default=0)
     custom_attribute_count: int = version_field(min_ver=24.1, default=0)
+    # v108+ image fields are stored here. The v38+ loader reads them with
+    # variable-width indexes; read_class is only used below v38, where these
+    # fields are absent.
+    invoker_indices_start: int = version_field(min_ver=108, default=0)
+    rgctx_ranges_start: int = version_field(min_ver=108, default=0)
+    rgctx_ranges_count: int = version_field(min_ver=108, default=0)
+    static_constructor_start: int = version_field(min_ver=108, default=0)
+    static_constructor_count: int = version_field(min_ver=108, default=0)
+    field_start: int = version_field(min_ver=110, default=0)
+    property_start: int = version_field(min_ver=110, default=0)
+    event_start: int = version_field(min_ver=110, default=0)
+    method_start: int = version_field(min_ver=110, default=0)
 
 
 @dataclass
@@ -188,10 +205,15 @@ class Il2CppAssemblyDefinition:
     token: int = version_field(min_ver=24.1, default=0)
     # Version <= 24
     custom_attribute_index: int = version_field(max_ver=24, default=0)
+    # AndnixSH reads this from v24.1, but Perfare v6.7.46 (and this port's
+    # 16-31 output) does not. Keep it off that range and follow AndnixSH
+    # from the first metadata version this port did not already accept.
+    unused_custom_attribute_index: int = version_field(min_ver=32, default=0)
     # Version 20+
     referenced_assembly_start: int = version_field(min_ver=20, default=0)
     referenced_assembly_count: int = version_field(min_ver=20, default=0)
     aname: Optional['Il2CppAssemblyNameDefinition'] = None
+    module_token: int = version_field(min_ver=38, default=0)
 
 
 @dataclass
@@ -206,7 +228,8 @@ class Il2CppTypeDefinition:
     byref_type_index: int = version_field(max_ver=24.5, default=0)
     declaring_type_index: int = 0
     parent_index: int = 0
-    element_type_index: int = 0
+    # Removed after metadata v31. v35+ restores it from the enum value__ field.
+    element_type_index: int = version_field(max_ver=31, default=0)
     # Version <= 24.1
     rgctx_start_index: int = version_field(max_ver=24.1, default=0)
     rgctx_count: int = version_field(max_ver=24.1, default=0)
@@ -235,8 +258,8 @@ class Il2CppTypeDefinition:
     interfaces_count: int = ushort_field(0)
     interface_offsets_count: int = ushort_field(0)
     bitfield: int = 0
-    # Version 19+
-    token: int = version_field(min_ver=19, default=0)
+    # Version 19-109. v110+ computes the token from the image tables.
+    token: int = version_field(min_ver=19, max_ver=109, default=0)
 
     @property
     def is_value_type(self) -> bool:
@@ -247,6 +270,11 @@ class Il2CppTypeDefinition:
     def is_enum(self) -> bool:
         """Check if this is an enum."""
         return ((self.bitfield >> 1) & 0x1) == 1
+
+    @property
+    def has_generated_methods(self) -> bool:
+        """v110+ bit 19: some methods live in the generated-method table."""
+        return ((self.bitfield >> 19) & 0x1) == 1
 
 
 @dataclass
@@ -267,11 +295,13 @@ class Il2CppMethodDefinition:
     delegate_wrapper_index: int = version_field(max_ver=24.1, default=0)
     rgctx_start_index: int = version_field(max_ver=24.1, default=0)
     rgctx_count: int = version_field(max_ver=24.1, default=0)
-    token: int = 0  # uint
+    token: int = version_field(max_ver=109, default=0)
     flags: int = ushort_field(0)
     iflags: int = ushort_field(0)
     slot: int = ushort_field(0)
     parameter_count: int = ushort_field(0)
+    # v111+: offset of this method's signature in the methodSignatures blob.
+    signature_offset: int = version_field(min_ver=111, default=0)
 
 
 @dataclass
@@ -291,8 +321,8 @@ class Il2CppFieldDefinition:
     type_index: int = 0
     # Version <= 24
     custom_attribute_index: int = version_field(max_ver=24, default=0)
-    # Version 19+
-    token: int = version_field(min_ver=19, default=0)
+    # Version 19-109
+    token: int = version_field(min_ver=19, max_ver=109, default=0)
 
 
 @dataclass
@@ -320,8 +350,8 @@ class Il2CppPropertyDefinition:
     attrs: int = 0
     # Version <= 24
     custom_attribute_index: int = version_field(max_ver=24, default=0)
-    # Version 19+
-    token: int = version_field(min_ver=19, default=0)
+    # Version 19-109
+    token: int = version_field(min_ver=19, max_ver=109, default=0)
 
 
 @dataclass
@@ -334,8 +364,8 @@ class Il2CppEventDefinition:
     raise_: int = 0  # 'raise' is a Python keyword
     # Version <= 24
     custom_attribute_index: int = version_field(max_ver=24, default=0)
-    # Version 19+
-    token: int = version_field(min_ver=19, default=0)
+    # Version 19-109
+    token: int = version_field(min_ver=19, max_ver=109, default=0)
 
 
 @dataclass
@@ -391,7 +421,9 @@ class Il2CppMetadataUsagePair:
 @dataclass
 class Il2CppStringLiteral:
     """String literal."""
-    length: int = 0
+    # v32+ stores only the data index. v32-34 are null-terminated; v35+ uses
+    # the next literal's data index as the end.
+    length: int = version_field(max_ver=31, default=0)
     data_index: int = 0
 
 
@@ -472,8 +504,11 @@ class Il2CppCodeRegistration:
     # Version 21-22
     guid_count: int = ptr_version_field(min_ver=21, max_ver=22, default=0)
     guids: int = ptr_version_field(min_ver=21, max_ver=22, default=0)
-    # Version 22+
-    unresolved_virtual_call_count: int = ptr_version_field(min_ver=22, default=0)
+    # Version 22-31. AndnixSH also drops the narrow 27.3-28.9 gap; this port
+    # keeps the field for every version from 22 through 31 so the existing
+    # Perfare layouts stay intact. v32-34 omit it, and v35+ replaces it.
+    unresolved_virtual_call_count: int = ptr_version_field(min_ver=22, max_ver=31, default=0)
+    unresolved_indirect_call_count: int = ptr_version_field(min_ver=35, default=0)
     unresolved_virtual_call_pointers: int = ptr_version_field(min_ver=22, default=0)
     # Version 29.1+
     unresolved_instance_call_pointers: int = ptr_version_field(min_ver=29.1, default=0)
@@ -496,12 +531,13 @@ class Il2CppMetadataRegistration:
     generic_classes: int = ptr_field(0)
     generic_insts_count: int = ptr_field(0)
     generic_insts: int = ptr_field(0)
-    generic_method_table_count: int = ptr_field(0)
-    generic_method_table: int = ptr_field(0)
+    # Moved into global-metadata at v108.
+    generic_method_table_count: int = ptr_version_field(max_ver=107, default=0)
+    generic_method_table: int = ptr_version_field(max_ver=107, default=0)
     types_count: int = ptr_field(0)
     types: int = ptr_field(0)
-    method_specs_count: int = ptr_field(0)
-    method_specs: int = ptr_field(0)
+    method_specs_count: int = ptr_version_field(max_ver=107, default=0)
+    method_specs: int = ptr_version_field(max_ver=107, default=0)
     # Version <= 16
     method_references_count: int = ptr_version_field(max_ver=16, default=0)
     method_references: int = ptr_version_field(max_ver=16, default=0)
@@ -512,6 +548,9 @@ class Il2CppMetadataRegistration:
     # Version 19+
     metadata_usages_count: int = ptr_version_field(min_ver=19, default=0)
     metadata_usages: int = ptr_version_field(min_ver=19, default=0)
+    # Il2Cpp sub-version 106.1 (metadata v106). Detected from the binary.
+    always_init_metadata_usages_count: int = ptr_version_field(min_ver=106.1, default=0)
+    always_init_metadata_usages: int = ptr_version_field(min_ver=106.1, default=0)
 
 
 @dataclass
@@ -665,19 +704,20 @@ class Il2CppCodeGenModule:
     # Version 24.5 and 27.1+
     adjustor_thunk_count: int = ptr_version_field(min_ver=24.5, default=0)
     adjustor_thunks: int = ptr_version_field(min_ver=24.5, default=0)
-    invoker_indices: int = ptr_field(0)
+    # Moved into metadata at v108.
+    invoker_indices: int = ptr_version_field(max_ver=107, default=0)
     reverse_pinvoke_wrapper_count: int = ptr_field(0)
     reverse_pinvoke_wrapper_indices: int = ptr_field(0)
-    rgctx_ranges_count: int = long_field(0)
-    rgctx_ranges: int = ptr_field(0)
-    rgctxs_count: int = long_field(0)
-    rgctxs: int = ptr_field(0)
+    rgctx_ranges_count: int = long_version_field(max_ver=107, default=0)
+    rgctx_ranges: int = ptr_version_field(max_ver=107, default=0)
+    rgctxs_count: int = long_version_field(max_ver=107, default=0)
+    rgctxs: int = ptr_version_field(max_ver=107, default=0)
     debugger_metadata: int = ptr_field(0)
     # Version 27-27.2
     custom_attribute_cache_generator: int = ptr_version_field(min_ver=27, max_ver=27.2, default=0)
     # Version 27+
     module_initializer: int = ptr_version_field(min_ver=27, default=0)
-    static_constructor_type_indices: int = ptr_version_field(min_ver=27, default=0)
+    static_constructor_type_indices: int = ptr_version_field(min_ver=27, max_ver=107, default=0)
     metadata_registration: int = ptr_version_field(min_ver=27, default=0)
     code_registration: int = ptr_version_field(min_ver=27, default=0)
 
@@ -694,3 +734,48 @@ class Il2CppTokenRangePair:
     """Token range pair."""
     token: int = 0
     range: Optional['Il2CppRange'] = None
+
+
+@dataclass
+class Il2CppSectionMetadata:
+    """One table in a metadata v38+ header (offset, byte size, item count)."""
+    offset: int = 0
+    section_size: int = 0
+    count: int = 0
+
+
+@dataclass
+class Il2CppMethodSpecOnGenericType:
+    """v108+ method spec that instantiates the class only."""
+    method_definition_index: int = 0
+    class_index_index: int = 0
+
+
+@dataclass
+class Il2CppGenericMethodSpecOnType:
+    """v108+ method spec that instantiates the method only."""
+    method_definition_index: int = 0
+    method_index_index: int = 0
+
+
+@dataclass
+class Il2CppGenericMethodFunctionsDefinitionsWithAdjustor:
+    """v108+ generic method pointers, including an adjustor thunk index."""
+    generic_method_index: int = 0
+    method_index: int = 0
+    invoker_index: int = 0
+    adjustor_thunk_index: int = 0
+
+
+@dataclass
+class Il2CppGeneratedMethodTypeInfo:
+    """v110+ range of generated methods belonging to one type."""
+    type_index: int = 0
+    generated_method_start: int = 0
+    generated_method_count: int = 0
+
+
+@dataclass
+class Il2CppGeneratedMethodToken:
+    """v110+ token for one generated method."""
+    token: int = 0
