@@ -10,6 +10,6 @@ The metadata reader accepts version numbers 16 through 31. Format and version ac
 
 ## Output limits
 
-- `il2cpp.h` provides C types for inspection. Field offsets are comments, so verify sizes, alignment, and packing against the original binary before relying on the declarations for ABI layout. Unresolved generic instances use `void*`.
-- Custom-attribute output has limited support for pre-v29 metadata. DummyDll generation and IDA/Ghidra helper scripts are unavailable.
+- `il2cpp.h` follows the official v6.7.46 layout (`Type_Fields`, `Type_c`, `Type_o`, and `struct Child_Fields : Parent_Fields` for class inheritance). Field offsets are not emitted, so verify sizes, alignment, and packing against the original binary before relying on the declarations for ABI layout. Unresolved generic parameters use `Il2CppObject*`.
+- Custom-attribute output has limited support for pre-v29 metadata. DummyDll generation is a pure-Python port of the Mono.Cecil-based generator; output matches official v6.7.46 byte for byte except the per-run random MVID and PE timestamp (see scripts/README.md). IDA and Ghidra helper scripts are included under `scripts/tools/`.
 - The CLI stages the requested outputs before replacing same-named files. Each replacement is a separate filesystem operation.

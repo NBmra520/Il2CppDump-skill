@@ -15,14 +15,14 @@ class Config:
     # Dump options
     dump_method: bool = True
     dump_field: bool = True
-    dump_property: bool = False
-    dump_attribute: bool = False
+    dump_property: bool = True
+    dump_attribute: bool = True
     dump_field_offset: bool = True
     dump_method_offset: bool = True
     dump_type_def_index: bool = True
 
     # Generation options
-    generate_dummy_dll: bool = False
+    generate_dummy_dll: bool = True
     generate_struct: bool = True
     dummy_dll_add_token: bool = True
 

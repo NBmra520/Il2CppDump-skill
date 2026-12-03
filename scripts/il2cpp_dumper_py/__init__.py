@@ -5,7 +5,7 @@ A tool for extracting metadata from Unity IL2CPP compiled games.
 Ported from the original C# implementation by Perfare.
 """
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 __author__ = "Python Port"
 
 from .config import Config

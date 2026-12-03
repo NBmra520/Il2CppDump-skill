@@ -337,15 +337,22 @@ class Metadata(BinaryStream):
 
         return max_index + 1
 
-    def _get_encoded_index_type(self, index: int) -> int:
-        """Get the type from an encoded index."""
+    @staticmethod
+    def get_encoded_index_type(index: int) -> int:
+        """Get the usage type from an encoded metadata index."""
         return (index & 0xE0000000) >> 29
 
-    def _get_decoded_method_index(self, index: int) -> int:
-        """Decode a method index."""
+    def get_decoded_method_index(self, index: int) -> int:
+        """Decode a method/usage index."""
         if self.version >= 27:
             return (index & 0x1FFFFFFE) >> 1
         return index & 0x1FFFFFFF
+
+    def _get_encoded_index_type(self, index: int) -> int:
+        return self.get_encoded_index_type(index)
+
+    def _get_decoded_method_index(self, index: int) -> int:
+        return self.get_decoded_method_index(index)
 
     # ========== Public API ==========
 

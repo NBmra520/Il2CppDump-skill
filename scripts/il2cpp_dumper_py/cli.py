@@ -279,7 +279,10 @@ def dump(metadata: Metadata, il2cpp: Il2Cpp, output_dir: str, config: Config) ->
 
     print("Generated " + ", ".join(filenames))
     if config.generate_dummy_dll:
-        print("DummyDll generation is unavailable in the Python port.", file=sys.stderr)
+        from .output.dummy import export as export_dummy_dll
+        print("Generate dummy dll...")
+        export_dummy_dll(executor, output_path, config.dummy_dll_add_token)
+        print("Done!")
 
 
 def parse_hex_address(value: str, *, allow_zero: bool = False) -> int:

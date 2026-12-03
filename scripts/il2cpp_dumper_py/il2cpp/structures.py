@@ -420,13 +420,13 @@ class Il2CppRGCTXDefinitionData:
 class Il2CppRGCTXDefinition:
     """RGCTX definition."""
     # Version <= 27.1
-    type_pre29: int = version_field(max_ver=27.1, default=0)
-    # Version 29+
-    type_post29: int = version_field(min_ver=29, default=0)
+    type_pre29: int = version_field(max_ver=27.1, default=0, binary_size=4, unsigned=False)
+    # Version 29+ (official field is ulong)
+    type_post29: int = version_field(min_ver=29, default=0, binary_size=8, unsigned=True)
     # Version <= 27.1
     data: Optional['Il2CppRGCTXDefinitionData'] = version_field(max_ver=27.1, default=None)
-    # Version 27.2+
-    _data: int = version_field(min_ver=27.2, default=0)
+    # Version 27.2+ (official field is ulong)
+    _data: int = version_field(min_ver=27.2, default=0, binary_size=8, unsigned=True)
 
     @property
     def type(self) -> int:
@@ -623,13 +623,13 @@ class Il2CppGenericInst:
 
 @dataclass
 class Il2CppArrayType:
-    """Array type."""
-    etype: int = 0
-    rank: int = 0  # byte
-    numsizes: int = 0  # byte
-    numlobounds: int = 0  # byte
-    sizes: int = 0
-    lobounds: int = 0
+    """Array type. Official ReadClass has no padding: ulong + 3 bytes + 2 ulongs."""
+    etype: int = ulong_field(0)
+    rank: int = field(default=0, metadata={'binary_size': 1, 'unsigned': True})
+    numsizes: int = field(default=0, metadata={'binary_size': 1, 'unsigned': True})
+    numlobounds: int = field(default=0, metadata={'binary_size': 1, 'unsigned': True})
+    sizes: int = ulong_field(0)
+    lobounds: int = ulong_field(0)
 
 
 @dataclass

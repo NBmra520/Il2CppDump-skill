@@ -5,7 +5,7 @@ This module provides the core logic for resolving IL2CPP types to their
 string representations, handling generics, and managing metadata lookups.
 """
 
-from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING, Union
 
 if TYPE_CHECKING:
     from ..il2cpp.metadata import Metadata
@@ -23,8 +23,10 @@ from ..il2cpp.structures import (
     Il2CppMethodSpec,
     Il2CppImageDefinition,
     Il2CppRGCTXDefinition,
+    Il2CppArrayType,
 )
 from ..il2cpp.enums import Il2CppTypeEnum, TYPE_NAMES
+from ..utils.blob_value import BlobValue, Il2CppChar
 
 
 class Il2CppExecutor:
@@ -121,17 +123,14 @@ class Il2CppExecutor:
         """Internal implementation of get_type_name."""
         type_enum = Il2CppTypeEnum(il2cpp_type.type)
 
-        # Handle arrays
+        # Handle arrays (IL2CPP_TYPE_ARRAY is multidimensional)
         if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_ARRAY:
-            array_type = self.il2cpp.map_vatr_class(
-                type(self.il2cpp).__module__ + '.Il2CppArrayType',
-                il2cpp_type.array
-            )
-            # Fallback for simple handling
-            element_type = self.il2cpp.get_il2cpp_type(il2cpp_type.array)
+            array_type = self.il2cpp.map_vatr_class(Il2CppArrayType, il2cpp_type.array)
+            element_type = self.il2cpp.get_il2cpp_type(array_type.etype)
             if element_type:
                 element_name = self.get_type_name(element_type, add_namespace, False)
-                return f"{element_name}[,]"  # Multi-dimensional array
+                commas = ',' * max(array_type.rank - 1, 0)
+                return f"{element_name}[{commas}]"
             return "object[]"
 
         # Handle single-dimension arrays
@@ -386,19 +385,18 @@ class Il2CppExecutor:
     def get_rgctx_definition(
         self,
         image_name: str,
-        type_def: Il2CppTypeDefinition
+        owner: Union[Il2CppTypeDefinition, Il2CppMethodDefinition],
     ) -> Optional[List[Il2CppRGCTXDefinition]]:
-        """Get RGCTX definitions for a type."""
+        """Get RGCTX definitions for a type or method (official overloads)."""
         if self.il2cpp.version >= 24.2:
             return self.il2cpp.rgctxs_dictionary.get(image_name, {}).get(
-                type_def.token, None
+                owner.token, None
             )
-        else:
-            if type_def.rgctx_count > 0:
-                return self.metadata.rgctx_entries[
-                    type_def.rgctx_start_index:
-                    type_def.rgctx_start_index + type_def.rgctx_count
-                ]
+        if owner.rgctx_count > 0:
+            return self.metadata.rgctx_entries[
+                owner.rgctx_start_index:
+                owner.rgctx_start_index + owner.rgctx_count
+            ]
         return None
 
     def _get_generic_class_type_definition(
@@ -459,6 +457,15 @@ class Il2CppExecutor:
             return self.metadata.generic_parameters[param_index]
         return None
 
+    def get_generic_class_type_definition(self, generic_class: Il2CppGenericClass):
+        return self._get_generic_class_type_definition(generic_class)
+
+    def get_type_definition_from_il2cpp_type(self, il2cpp_type: Il2CppType):
+        return self._get_type_definition_from_type(il2cpp_type)
+
+    def get_generic_parameter_from_il2cpp_type(self, il2cpp_type: Il2CppType):
+        return self._get_generic_parameter_from_type(il2cpp_type)
+
     def get_section_helper(self):
         """Get a section helper from the IL2CPP binary."""
         method_count = sum(
@@ -474,62 +481,120 @@ class Il2CppExecutor:
         self,
         type_index: int,
         data_index: int
-    ) -> Tuple[bool, any]:
+    ) -> Tuple[bool, Any]:
         """
         Try to get a default value for a field or parameter.
 
-        Args:
-            type_index: Index of the type
-            data_index: Index into default value data
-
-        Returns:
-            Tuple of (success, value)
+        Matches official TryGetDefaultValue: on failure the second value is the
+        metadata pointer, not a decoded constant.
         """
         pointer = self.metadata.get_default_value_from_index(data_index)
         default_value_type = self.il2cpp.types[type_index]
         self.metadata.position = pointer
+        ok, blob = self.get_constant_value_from_blob(default_value_type.type, self.metadata)
+        if ok:
+            return (True, blob.Value)
+        return (False, pointer)
 
-        type_enum = Il2CppTypeEnum(default_value_type.type)
-
+    def get_constant_value_from_blob(self, type_enum: int, reader) -> Tuple[bool, Optional[BlobValue]]:
+        """Read a constant from a metadata/attribute blob. Official GetConstantValueFromBlob."""
+        type_enum = int(type_enum)
+        value = BlobValue(il2CppTypeEnum=type_enum)
         try:
             if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_BOOLEAN:
-                return (True, self.metadata.read_bool())
-            elif type_enum == Il2CppTypeEnum.IL2CPP_TYPE_U1:
-                return (True, self.metadata.read_byte())
-            elif type_enum == Il2CppTypeEnum.IL2CPP_TYPE_I1:
-                return (True, self.metadata.read_sbyte())
-            elif type_enum == Il2CppTypeEnum.IL2CPP_TYPE_CHAR:
-                return (True, chr(self.metadata.read_uint16()))
-            elif type_enum == Il2CppTypeEnum.IL2CPP_TYPE_U2:
-                return (True, self.metadata.read_uint16())
-            elif type_enum == Il2CppTypeEnum.IL2CPP_TYPE_I2:
-                return (True, self.metadata.read_int16())
-            elif type_enum == Il2CppTypeEnum.IL2CPP_TYPE_U4:
+                value.Value = reader.read_bool()
+                return True, value
+            if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_U1:
+                value.Value = reader.read_byte()
+                return True, value
+            if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_I1:
+                value.Value = reader.read_sbyte()
+                return True, value
+            if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_CHAR:
+                value.Value = Il2CppChar(reader.read_uint16())
+                return True, value
+            if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_U2:
+                value.Value = reader.read_uint16()
+                return True, value
+            if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_I2:
+                value.Value = reader.read_int16()
+                return True, value
+            if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_U4:
                 if self.il2cpp.version >= 29:
-                    return (True, self.metadata.read_compressed_uint32())
-                return (True, self.metadata.read_uint32())
-            elif type_enum == Il2CppTypeEnum.IL2CPP_TYPE_I4:
-                if self.il2cpp.version >= 29:
-                    return (True, self.metadata.read_compressed_int32())
-                return (True, self.metadata.read_int32())
-            elif type_enum == Il2CppTypeEnum.IL2CPP_TYPE_U8:
-                return (True, self.metadata.read_uint64())
-            elif type_enum == Il2CppTypeEnum.IL2CPP_TYPE_I8:
-                return (True, self.metadata.read_int64())
-            elif type_enum == Il2CppTypeEnum.IL2CPP_TYPE_R4:
-                return (True, self.metadata.read_float())
-            elif type_enum == Il2CppTypeEnum.IL2CPP_TYPE_R8:
-                return (True, self.metadata.read_double())
-            elif type_enum == Il2CppTypeEnum.IL2CPP_TYPE_STRING:
-                if self.il2cpp.version >= 29:
-                    length = self.metadata.read_compressed_int32()
-                    if length == -1:
-                        return (True, None)
-                    return (True, self.metadata.read_bytes(length).decode('utf-8'))
+                    value.Value = reader.read_compressed_uint32()
                 else:
-                    length = self.metadata.read_int32()
-                    return (True, self.metadata.read_string(length))
-            else:
-                return (False, pointer)
-        except:
-            return (False, pointer)
+                    value.Value = reader.read_uint32()
+                return True, value
+            if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_I4:
+                if self.il2cpp.version >= 29:
+                    value.Value = reader.read_compressed_int32()
+                else:
+                    value.Value = reader.read_int32()
+                return True, value
+            if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_U8:
+                value.Value = reader.read_uint64()
+                return True, value
+            if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_I8:
+                value.Value = reader.read_int64()
+                return True, value
+            if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_R4:
+                from ..utils.blob_value import Il2CppSingle
+                value.Value = Il2CppSingle(reader.read_float())
+                return True, value
+            if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_R8:
+                from ..utils.blob_value import Il2CppDouble
+                value.Value = Il2CppDouble(reader.read_double())
+                return True, value
+            if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_STRING:
+                if self.il2cpp.version >= 29:
+                    length = reader.read_compressed_int32()
+                    if length == -1:
+                        value.Value = None
+                    else:
+                        value.Value = reader.read_bytes(length).decode('utf-8')
+                else:
+                    length = reader.read_int32()
+                    value.Value = reader.read_string(length)
+                return True, value
+            if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_SZARRAY:
+                array_len = reader.read_compressed_int32()
+                if array_len == -1:
+                    value.Value = None
+                else:
+                    array = []
+                    array_element_type, enum_type = self.read_encoded_type_enum(reader)
+                    array_elements_are_different = reader.read_byte()
+                    for _ in range(array_len):
+                        element_type = array_element_type
+                        element_enum = enum_type
+                        if array_elements_are_different == 1:
+                            element_type, element_enum = self.read_encoded_type_enum(reader)
+                        ok, data = self.get_constant_value_from_blob(element_type, reader)
+                        if not ok:
+                            data = BlobValue()
+                        data.il2CppTypeEnum = element_type
+                        data.EnumType = element_enum
+                        array.append(data)
+                    value.Value = array
+                return True, value
+            if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_IL2CPP_TYPE_INDEX:
+                type_index = reader.read_compressed_int32()
+                if type_index == -1:
+                    value.Value = None
+                else:
+                    value.Value = self.il2cpp.types[type_index]
+                return True, value
+            return False, None
+        except Exception:
+            return False, None
+
+    def read_encoded_type_enum(self, reader) -> Tuple[int, Optional[Il2CppType]]:
+        """Official ReadEncodedTypeEnum."""
+        type_enum = reader.read_byte()
+        enum_type = None
+        if type_enum == Il2CppTypeEnum.IL2CPP_TYPE_ENUM:
+            enum_type_index = reader.read_compressed_int32()
+            enum_type = self.il2cpp.types[enum_type_index]
+            type_def = self.get_type_definition_from_il2cpp_type(enum_type)
+            type_enum = self.il2cpp.types[type_def.element_type_index].type
+        return type_enum, enum_type

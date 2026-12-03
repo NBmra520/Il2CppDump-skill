@@ -3,12 +3,14 @@ from __future__ import annotations
 """
 Script JSON output structures.
 
-These structures define the JSON format used for IDA/Ghidra integration scripts.
+These structures define the JSON format used for IDA/Ghidra integration scripts,
+matching official Il2CppDumper ScriptJson field names and order.
 """
 
 from dataclasses import dataclass, field
-from typing import List, Dict, Optional, Any
-import json
+from typing import List, Optional, Any
+
+from . import dotnet_json
 
 
 @dataclass
@@ -19,25 +21,25 @@ class ScriptMethod:
     Signature: str = ""
     TypeSignature: str = ""
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict:
         return {
             "Address": self.Address,
             "Name": self.Name,
             "Signature": self.Signature,
-            "TypeSignature": self.TypeSignature
+            "TypeSignature": self.TypeSignature,
         }
 
 
 @dataclass
 class ScriptString:
-    """String literal information for stringliteral.json."""
+    """String literal information for script.json."""
     Address: int = 0
     Value: str = ""
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict:
         return {
             "Address": self.Address,
-            "Value": self.Value
+            "Value": self.Value,
         }
 
 
@@ -46,11 +48,13 @@ class ScriptMetadata:
     """Metadata usage information."""
     Address: int = 0
     Name: str = ""
+    Signature: Optional[str] = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict:
         return {
             "Address": self.Address,
-            "Name": self.Name
+            "Name": self.Name,
+            "Signature": self.Signature,
         }
 
 
@@ -61,55 +65,48 @@ class ScriptMetadataMethod:
     Name: str = ""
     MethodAddress: int = 0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict:
         return {
             "Address": self.Address,
             "Name": self.Name,
-            "MethodAddress": self.MethodAddress
+            "MethodAddress": self.MethodAddress,
         }
 
 
 @dataclass
 class ScriptJson:
-    """
-    Complete script.json structure for IDA/Ghidra scripts.
-
-    This contains all the information needed to annotate the
-    binary in a reverse engineering tool.
-    """
+    """Complete script.json structure for IDA/Ghidra scripts."""
     ScriptMethod: List[ScriptMethod] = field(default_factory=list)
     ScriptString: List[ScriptString] = field(default_factory=list)
     ScriptMetadata: List[ScriptMetadata] = field(default_factory=list)
     ScriptMetadataMethod: List[ScriptMetadataMethod] = field(default_factory=list)
     Addresses: List[int] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict:
         return {
             "ScriptMethod": [m.to_dict() for m in self.ScriptMethod],
             "ScriptString": [s.to_dict() for s in self.ScriptString],
             "ScriptMetadata": [m.to_dict() for m in self.ScriptMetadata],
             "ScriptMetadataMethod": [m.to_dict() for m in self.ScriptMetadataMethod],
-            "Addresses": self.Addresses
+            "Addresses": self.Addresses,
         }
 
-    def to_json(self, indent: int = 2) -> str:
-        """Convert to JSON string."""
-        return json.dumps(self.to_dict(), indent=indent, ensure_ascii=False)
+    def to_json(self) -> str:
+        return dotnet_json.dumps(self.to_dict())
 
     def save(self, path: str) -> None:
-        """Save to file."""
-        with open(path, 'w', encoding='utf-8') as f:
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
             f.write(self.to_json())
 
 
-@dataclass
-class StringLiteralJson:
-    """String literal JSON output."""
-    Address: int = 0
-    Value: str = ""
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "Address": self.Address,
-            "Value": self.Value
+def save_string_literal_json(script: ScriptJson, path: str) -> None:
+    """Write stringliteral.json as official does: {value, address} with hex addresses."""
+    payload = [
+        {
+            "value": item.Value,
+            "address": f"0x{item.Address:X}",
         }
+        for item in script.ScriptString
+    ]
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(dotnet_json.dumps(payload))

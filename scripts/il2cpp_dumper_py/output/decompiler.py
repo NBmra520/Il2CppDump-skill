@@ -27,6 +27,8 @@ from ..il2cpp.enums import (
     ParamAttributes,
 )
 from ..utils.string_utils import escape_string
+from ..utils.blob_value import Il2CppChar
+from .custom_attribute import CustomAttributeDataReader, csharp_to_string
 
 
 class Il2CppDecompiler:
@@ -244,14 +246,7 @@ class Il2CppDecompiler:
                 )
                 if success:
                     writer.write(" = ")
-                    if isinstance(value, str):
-                        writer.write(f'"{escape_string(value)}"')
-                    elif isinstance(value, bool):
-                        writer.write("true" if value else "false")
-                    elif value is None:
-                        writer.write("null")
-                    else:
-                        writer.write(str(value))
+                    writer.write(_format_dump_constant(value))
                 else:
                     writer.write(f" /*Metadata offset 0x{value:X}*/")
 
@@ -264,7 +259,7 @@ class Il2CppDecompiler:
                     type_def.is_value_type,
                     is_static
                 )
-                writer.write(f"; // 0x{offset:X}\n")
+                writer.write(f"; // 0x{_format_field_offset(offset)}\n")
             else:
                 writer.write(";\n")
 
@@ -410,14 +405,11 @@ class Il2CppDecompiler:
                     )
                     if success:
                         param_str += " = "
-                        if isinstance(value, str):
-                            param_str += f'"{escape_string(value)}"'
-                        elif isinstance(value, bool):
-                            param_str += "true" if value else "false"
-                        elif value is None:
-                            param_str += "null"
+                        if value is None:
+                            # Official writes "null" to the writer, not the parameter string.
+                            writer.write("null")
                         else:
-                            param_str += str(value)
+                            param_str += _format_dump_constant(value)
                     else:
                         param_str += f" /*Metadata offset 0x{value:X}*/"
 
@@ -474,7 +466,10 @@ class Il2CppDecompiler:
             image_def, custom_attribute_index, token
         )
 
-        if attr_index >= 0 and self.il2cpp.version < 29:
+        if attr_index < 0:
+            return
+
+        if self.il2cpp.version < 29:
             method_pointer = self.executor.custom_attribute_generators[attr_index]
             rva = self.il2cpp.get_rva(method_pointer)
             offset = self.il2cpp.map_vatr(method_pointer)
@@ -488,6 +483,19 @@ class Il2CppDecompiler:
                 writer.write(
                     f"{padding}[{type_name}] // RVA: 0x{rva:X} Offset: 0x{offset:X} VA: 0x{method_pointer:X}\n"
                 )
+            return
+
+        start_range = self.metadata.attribute_data_ranges[attr_index]
+        end_range = self.metadata.attribute_data_ranges[attr_index + 1]
+        self.metadata.position = self.metadata.header.attribute_data_offset + start_range.start_offset
+        buff = self.metadata.read_bytes(end_range.start_offset - start_range.start_offset)
+        reader = CustomAttributeDataReader(self.executor, buff)
+        if reader.Count == 0:
+            return
+        for _ in range(reader.Count):
+            writer.write(padding)
+            writer.write(reader.get_string_custom_attribute_data())
+            writer.write("\n")
 
     def _get_modifiers(self, method_def: Il2CppMethodDefinition) -> str:
         """Get method modifiers string."""
@@ -567,3 +575,17 @@ class Il2CppDecompiler:
         elif access == FieldAttributes.FIELD_ATTRIBUTE_FAM_OR_ASSEM:
             return "protected internal "
         return ""
+
+def _format_dump_constant(value) -> str:
+    """Format a default/constant value as official Il2CppDecompiler does."""
+    if isinstance(value, Il2CppChar):
+        return f"'\\x{value.code:x}'"
+    if isinstance(value, str):
+        return f'"{escape_string(value)}"'
+    if value is None:
+        return "null"
+    return csharp_to_string(value)
+
+def _format_field_offset(offset: int) -> str:
+    """Format a field offset like official C# int.ToString(\"X\")."""
+    return format(offset & 0xFFFFFFFF, "X")

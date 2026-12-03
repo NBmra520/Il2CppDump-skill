@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "il2cpp-dumper"
-version = "0.1.1"
+version = "0.2.0"
 description = "Extract metadata from Unity IL2CPP binaries"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,6 +13,8 @@ license-files = ["LICENSE"]
 
 [project.optional-dependencies]
 lz4 = ["lz4>=4"]
+# Only for the DummyDll verification helpers in tools/; not needed to run the dumper.
+verify = ["dnfile>=0.15"]
 
 [project.scripts]
 il2cpp-dumper = "il2cpp_dumper_py.cli:main"

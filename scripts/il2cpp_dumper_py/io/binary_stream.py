@@ -333,32 +333,39 @@ class BinaryStream:
         """
         Read a compressed unsigned 32-bit integer.
 
-        Uses .NET's compressed integer format:
-        - 1 byte for values 0-127
-        - 2 bytes for values 128-16383
-        - 4 bytes for values 16384-536870911
+        Matches official Il2CppDumper BinaryReaderExtensions.ReadCompressedUInt32
+        (Unity/IL2CPP encoding, including 5-byte and MaxValue special cases).
         """
-        b = self.read_byte()
-        if (b & 0x80) == 0:
-            return b
-        elif (b & 0x40) == 0:
-            return ((b & 0x3F) << 8) | self.read_byte()
-        else:
+        read = self.read_byte()
+        if (read & 0x80) == 0:
+            return read
+        if (read & 0xC0) == 0x80:
+            return ((read & ~0x80) << 8) | self.read_byte()
+        if (read & 0xE0) == 0xC0:
             return (
-                ((b & 0x1F) << 24) |
-                (self.read_byte() << 16) |
-                (self.read_byte() << 8) |
-                self.read_byte()
+                ((read & ~0xC0) << 24)
+                | (self.read_byte() << 16)
+                | (self.read_byte() << 8)
+                | self.read_byte()
             )
+        if read == 0xF0:
+            return self.read_uint32()
+        if read == 0xFE:
+            return 0xFFFFFFFE
+        if read == 0xFF:
+            return 0xFFFFFFFF
+        raise ValueError("Invalid compressed integer format")
 
     def read_compressed_int32(self) -> int:
-        """Read a compressed signed 32-bit integer."""
+        """Read a compressed signed 32-bit integer (official ReadCompressedInt32)."""
         encoded = self.read_compressed_uint32()
-        # Decode signed value
-        if encoded & 1:
-            return -(encoded >> 1) - 1
-        else:
-            return encoded >> 1
+        if encoded == 0xFFFFFFFF:
+            return -0x80000000
+        is_negative = (encoded & 1) != 0
+        encoded >>= 1
+        if is_negative:
+            return -(encoded + 1)
+        return encoded
 
     def read_uleb128(self) -> int:
         """Read an unsigned LEB128 encoded integer."""
