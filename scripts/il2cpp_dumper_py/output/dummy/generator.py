@@ -132,6 +132,10 @@ class DummyAssemblyGenerator:
 
         self.dummy = _DummyDll()
         self.string_type = self.dummy.type_system["String"]
+        # AndnixSH builds System.Enum against the dummy corlib. Cecil is not
+        # given a TypeSystem.Enum, and v35+ metadata stores the underlying
+        # primitive in parentIndex instead of System.Enum.
+        self._system_enum = TypeRef("System", "Enum", self.dummy.module, self.dummy.corlib, True)
         self.type_system = self.dummy.type_system
         self._ctor_cache: Dict[tuple, object] = {}
         self._prim_cache: Dict[tuple, object] = {}
@@ -211,7 +215,13 @@ class DummyAssemblyGenerator:
                     for i in range(gc.type_argc):
                         param = metadata.generic_parameters[gc.generic_parameter_start + i]
                         td.generic_parameters.append(self.create_generic_parameter(param, td))
-                if type_def.parent_index >= 0:
+                # v35+ enum parentIndex is the underlying primitive (Int32, ...).
+                # Cecil only treats a type as an enum when its base is System.Enum.
+                # Versions through 34 still take the metadata parent, which is
+                # System.Enum on the Perfare-compatible builds.
+                if type_def.is_enum and il2cpp.version >= 35:
+                    td.base_type = import_type(td.get_module(), self._system_enum)
+                elif type_def.parent_index >= 0:
                     td.base_type = self.get_type_reference(td, il2cpp.types[type_def.parent_index])
                 for i in range(type_def.interfaces_count):
                     itype = il2cpp.types[metadata.interface_indices[type_def.interfaces_start + i]]

@@ -206,14 +206,19 @@ class Il2CppAssemblyDefinition:
     # Version <= 24
     custom_attribute_index: int = version_field(max_ver=24, default=0)
     # AndnixSH reads this from v24.1, but Perfare v6.7.46 (and this port's
-    # 16-31 output) does not. Keep it off that range and follow AndnixSH
-    # from the first metadata version this port did not already accept.
-    unused_custom_attribute_index: int = version_field(min_ver=32, default=0)
+    # 16-31 output) does not. Present for 32-37 only. A Unity 6000.3 v39
+    # sample has no gap here: the record is 68 bytes, not 72.
+    unused_custom_attribute_index: int = version_field(min_ver=32, max_ver=37, default=0)
+    # v38+ real layout: moduleToken is BEFORE referencedAssemblyStart.
+    # AndnixSH MetadataClass.cs puts it after aname (72 bytes). On a Unity
+    # 6000.3 v39 binary the stride is 68 and that trailing field shifts every
+    # assembly after the first. AndnixSH hides the bad names by using the
+    # image file name instead of aname.
+    module_token: int = version_field(min_ver=38, default=0)
     # Version 20+
     referenced_assembly_start: int = version_field(min_ver=20, default=0)
     referenced_assembly_count: int = version_field(min_ver=20, default=0)
     aname: Optional['Il2CppAssemblyNameDefinition'] = None
-    module_token: int = version_field(min_ver=38, default=0)
 
 
 @dataclass

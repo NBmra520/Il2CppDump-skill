@@ -348,6 +348,7 @@ class SectionedMetadataTests(unittest.TestCase):
         image_blob = self._image_blob(38, widths, 0, 1)
         from il2cpp_dumper_py.il2cpp.structures import Il2CppAssemblyDefinition
         assembly_blob = pack_struct(Il2CppAssemblyDefinition, 38, image_index=3, token=9, module_token=11)
+        self.assertEqual(len(assembly_blob), 68)
         payloads = {
             "strings": strings,
             "string_literals": struct.pack("<ii", 0, 2),
@@ -451,6 +452,133 @@ class SectionedMetadataTests(unittest.TestCase):
         self.assertEqual(metadata.method_defs[0].parameter_count, 1)
         self.assertEqual(metadata.parameter_defs[0].type_index, 8)
         self.assertIn("method_signatures", metadata.header.v38_sections)
+
+
+class AssemblyLayoutTests(unittest.TestCase):
+    """v38+ assembly records are 68 bytes, with moduleToken before the refs.
+
+    AndnixSH writes moduleToken after the assembly name (72 bytes). A Unity
+    6000.3 v39 sample uses the 68-byte order below.
+    """
+
+    @staticmethod
+    def _aname(name_index: int) -> bytes:
+        return struct.pack("<IIIIIIIIII", name_index, 0, 0, 0, 0, 0, 1, 0, 0, 0) + b"\x00" * 8
+
+    def test_v39_stride_is_68_and_second_assembly_keeps_its_name(self):
+        # imageIndex, token, moduleToken, referencedAssemblyStart, referencedAssemblyCount, aname
+        first = struct.pack("<iIIii", 0, 1, 0x11, 0, 1) + self._aname(0)
+        second = struct.pack("<iIIii", 1, 2, 0x22, 5, 3) + self._aname(6)
+        self.assertEqual(len(first), 68)
+        self.assertEqual(len(second), 68)
+        strings = b"First\x00Second\x00"
+        metadata = Metadata(build_v38(39, {
+            "strings": strings,
+            "assemblies": first + second,
+        }, {"assemblies": 2}))
+        from il2cpp_dumper_py.il2cpp.structures import Il2CppAssemblyDefinition
+        self.assertEqual(metadata.size_of(Il2CppAssemblyDefinition), 68)
+        one, two = metadata.assembly_defs
+        self.assertEqual(metadata.get_string_from_index(one.aname.name_index), "First")
+        self.assertEqual(one.module_token, 0x11)
+        self.assertEqual(one.referenced_assembly_start, 0)
+        self.assertEqual(one.referenced_assembly_count, 1)
+        self.assertEqual(metadata.get_string_from_index(two.aname.name_index), "Second")
+        self.assertEqual(two.image_index, 1)
+        self.assertEqual(two.token, 2)
+        self.assertEqual(two.module_token, 0x22)
+        self.assertEqual(two.referenced_assembly_start, 5)
+        self.assertEqual(two.referenced_assembly_count, 3)
+        self.assertEqual(two.aname.major, 1)
+
+    def test_v31_and_v37_assembly_layouts_are_unchanged(self):
+        from il2cpp_dumper_py.il2cpp.structures import Il2CppAssemblyDefinition
+        stream = BinaryStream(b"\x00" * 8)
+        stream.version = 31
+        self.assertEqual(stream.size_of(Il2CppAssemblyDefinition), 64)
+        stream.version = 37
+        self.assertEqual(stream.size_of(Il2CppAssemblyDefinition), 68)
+        # v37: image, token, unused, ref start, ref count, name. No moduleToken.
+        blob = struct.pack("<iiiii", 4, 8, 0x55, 2, 7) + AssemblyLayoutTests._aname(0)
+        self.assertEqual(len(blob), 68)
+        data = build_classic(37, [
+            ("string_offset", "string_size", b"Kept\x00"),
+            ("assemblies_offset", "assemblies_size", blob),
+        ])
+        metadata = Metadata(data)
+        assembly = metadata.assembly_defs[0]
+        self.assertEqual(assembly.image_index, 4)
+        self.assertEqual(assembly.token, 8)
+        self.assertEqual(assembly.unused_custom_attribute_index, 0x55)
+        self.assertEqual(assembly.module_token, 0)
+        self.assertEqual(assembly.referenced_assembly_start, 2)
+        self.assertEqual(assembly.referenced_assembly_count, 7)
+        self.assertEqual(metadata.get_string_from_index(assembly.aname.name_index), "Kept")
+
+
+class EnumBaseTypeTests(unittest.TestCase):
+    def _generate(self, version, enum_parent):
+        from types import SimpleNamespace
+        from il2cpp_dumper_py.il2cpp.enums import Il2CppTypeEnum
+        from il2cpp_dumper_py.output.dummy.generator import DummyAssemblyGenerator
+
+        names = ["Game.dll", "Game", "System", "Enum", "AttributeTargets"]
+
+        def typedef(name_index, namespace_index, is_enum, parent_index):
+            return SimpleNamespace(
+                name_index=name_index, namespace_index=namespace_index, flags=0x00000101,
+                declaring_type_index=-1, generic_container_index=-1, parent_index=parent_index,
+                is_enum=is_enum, interfaces_count=0, nested_type_count=0, field_count=0,
+                method_count=0, property_count=0, event_count=0, field_start=0,
+                method_start=0, property_start=0, event_start=0,
+                custom_attribute_index=-1, token=0,
+            )
+
+        # type 0's runtime parent is types[0] (the enum's parent). System.Enum
+        # itself extends the object type at types[1].
+        system_enum = typedef(3, 2, False, 1)
+        attribute_targets = typedef(4, 2, True, 0)
+        image = SimpleNamespace(name_index=0, assembly_index=0, type_start=0, type_count=2)
+        aname = SimpleNamespace(name_index=1, major=1, minor=0, build=0, revision=0)
+        metadata = SimpleNamespace(
+            type_defs=[system_enum, attribute_targets],
+            image_defs=[image],
+            assembly_defs=[SimpleNamespace(aname=aname)],
+            get_string_from_index=names.__getitem__,
+            get_custom_attribute_index=lambda *args: -1,
+            version=version,
+        )
+        object_type = SimpleNamespace(type=int(Il2CppTypeEnum.IL2CPP_TYPE_OBJECT), byref=0)
+        enum_parent.definition = system_enum
+        il2cpp = SimpleNamespace(version=version, types=[enum_parent, object_type])
+        executor = SimpleNamespace(
+            metadata=metadata,
+            il2cpp=il2cpp,
+            get_type_definition_from_il2cpp_type=lambda il2cpp_type: il2cpp_type.definition,
+        )
+        generator = DummyAssemblyGenerator(executor, add_token=False)
+        return (
+            generator.type_definition_dic[id(attribute_targets)],
+            generator.type_definition_dic[id(system_enum)],
+        )
+
+    def test_v39_enum_extends_system_enum_not_the_primitive_parent(self):
+        from types import SimpleNamespace
+        from il2cpp_dumper_py.il2cpp.enums import Il2CppTypeEnum
+        parent = SimpleNamespace(type=int(Il2CppTypeEnum.IL2CPP_TYPE_I4), byref=0)
+        enum_td, system_enum_td = self._generate(39, parent)
+        self.assertTrue(enum_td.is_enum)
+        self.assertEqual(enum_td.base_type.namespace, "System")
+        self.assertEqual(enum_td.base_type.name, "Enum")
+        self.assertIsNot(enum_td.base_type, system_enum_td)
+        self.assertEqual(system_enum_td.base_type.name, "Object")
+
+    def test_v31_enum_still_uses_its_metadata_parent(self):
+        from types import SimpleNamespace
+        from il2cpp_dumper_py.il2cpp.enums import Il2CppTypeEnum
+        parent = SimpleNamespace(type=int(Il2CppTypeEnum.IL2CPP_TYPE_CLASS), byref=0)
+        enum_td, system_enum_td = self._generate(31, parent)
+        self.assertIs(enum_td.base_type, system_enum_td)
 
 
 class RegistrationAndHeaderTests(unittest.TestCase):
